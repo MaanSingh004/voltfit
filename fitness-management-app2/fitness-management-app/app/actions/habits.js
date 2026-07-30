@@ -1,0 +1,116 @@
+"use server";
+
+import client from "@/lib/db";
+import { getSessionUser } from "./auth";
+import { webcrypto } from "crypto";
+import { revalidatePath } from "next/cache";
+
+const DEFAULT_HABITS = [
+  "Drink 2L Water",
+  "Complete a Workout",
+  "Log All Meals",
+  "Get 8h Sleep",
+  "Limit Processed Sugar",
+];
+
+export async function getHabits(date) {
+  const user = await getSessionUser();
+  if (!user) return [];
+
+  const targetDate = date || new Date().toISOString().split("T")[0];
+
+  try {
+    // 1. Fetch habits for the date
+    const res = await client.execute({
+      sql: "SELECT * FROM habits WHERE user_id = ? AND date = ? ORDER BY name ASC",
+      args: [user.id, targetDate],
+    });
+
+    // 2. If no habits exist for this day yet, populate default habits
+    if (res.rows.length === 0) {
+      const inserts = [];
+      const populatedHabits = [];
+
+      for (const name of DEFAULT_HABITS) {
+        const id = webcrypto.randomUUID();
+        await client.execute({
+          sql: "INSERT INTO habits (id, user_id, name, is_completed, date) VALUES (?, ?, ?, 0, ?)",
+          args: [id, user.id, name, targetDate],
+        });
+        populatedHabits.push({ id, user_id: user.id, name, is_completed: 0, date: targetDate });
+      }
+
+      return populatedHabits;
+    }
+
+    return res.rows;
+  } catch (error) {
+    console.error("Get habits error:", error);
+    return [];
+  }
+}
+
+export async function toggleHabit(id, isCompleted) {
+  const user = await getSessionUser();
+  if (!user) return { error: "Unauthorized" };
+
+  const status = isCompleted ? 1 : 0;
+
+  try {
+    await client.execute({
+      sql: "UPDATE habits SET is_completed = ? WHERE id = ? AND user_id = ?",
+      args: [status, id, user.id],
+    });
+
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (error) {
+    console.error("Toggle habit error:", error);
+    return { error: "Failed to update habit status" };
+  }
+}
+
+export async function addHabit(formData) {
+  const user = await getSessionUser();
+  if (!user) return { error: "Unauthorized" };
+
+  const name = formData.get("name")?.toString().trim();
+  const date = formData.get("date")?.toString() || new Date().toISOString().split("T")[0];
+
+  if (!name) {
+    return { error: "Habit name is required" };
+  }
+
+  const id = webcrypto.randomUUID();
+
+  try {
+    await client.execute({
+      sql: "INSERT INTO habits (id, user_id, name, is_completed, date) VALUES (?, ?, ?, 0, ?)",
+      args: [id, user.id, name, date],
+    });
+
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (error) {
+    console.error("Add habit error:", error);
+    return { error: "Failed to add habit" };
+  }
+}
+
+export async function deleteHabit(id) {
+  const user = await getSessionUser();
+  if (!user) return { error: "Unauthorized" };
+
+  try {
+    await client.execute({
+      sql: "DELETE FROM habits WHERE id = ? AND user_id = ?",
+      args: [id, user.id],
+    });
+
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (error) {
+    console.error("Delete habit error:", error);
+    return { error: "Failed to delete habit" };
+  }
+}
